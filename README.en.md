@@ -82,8 +82,8 @@ reported as still inside pnpm's release-age window (24 hours by default), wait i
 - "Test the reminder" reports the outcome (shown, unconfirmed by the system, rejected, browser error,
   not allowed), which separates a plugin problem from a system one. A "sound only" mark in the log means
   that notification was never created.
-- "Waiting for you" depends on the `uiSession` service. Without it only finish and error reminders work,
-  and nothing throws.
+- "Waiting for you" uses `uiSession.pendingInteractions`, falling back to `uiSession.sessionStatus`
+  on older DSH; without either only finish and error reminders work, and nothing throws.
 - The short window for the session you are looking at depends on the `mainView` retain counter from
   `sessions.retainInfo`. When that source is missing the configured window is used instead, so the
   reminder is never wrong, only later.
@@ -92,7 +92,7 @@ reported as still inside pnpm's release-age window (24 hours by default), wait i
 
 - `ctx.remote.$on('api-session/status')`, the agent running state, forwarded by the Host.
 - `ctx.remote.$on('api-session/added' | 'error' | 'removed')`, catalog rows, errors, and removals.
-- `uiSession.sessionStatus`, the composed "waiting for you" fact published by the approval and question plugins.
+- `uiSession.pendingInteractions` (falling back to `uiSession.sessionStatus` on older DSH), the composed "waiting for you" fact published by the approval and question plugins.
 - `sessions.list` and `sessions.retainInfo`, the catalog snapshot and which session the main view holds.
 - Slots `sidebar.panellist` (the sidebar entry) and `main` (its panel).
 

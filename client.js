@@ -7,9 +7,9 @@
  *
  * Detection has two sources, both forwarded Host events or shipped services:
  *  - `api-session/status` (forwarded) gives every agent's running ⇄ idle edges.
- *  - `uiSession.sessionStatus` (the shipped Session UI status source) reports a
- *    pending interaction, which is the composed "waiting for you" fact that the
- *    approval and question plugins publish.
+ *  - `uiSession.pendingInteractions` (or the older `uiSession.sessionStatus`
+ *    source) reports a pending interaction, which is the composed "waiting for
+ *    you" fact that the approval and question plugins publish.
  *
  * The panel under the left sidebar entry owns the preferences; the reminder engine
  * lives in `apply` so it works whether or not that panel is open.
@@ -864,11 +864,53 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** Fold the shipped Session UI status into "waiting for you" reminders. */
-    function onStatusSnapshot() {
+    /**
+     * Apply the current awaiting set, notifying only sessions that just started
+     * waiting. Shared by the current pending-interaction map and its legacy
+     * session-status table fallback.
+     * @param now - sessions currently waiting for the user.
+     */
+    function updateAwaiting(now) {
+      for (const sessionId of now) {
+        if (state.awaiting.has(sessionId)) continue;
+        state.awaiting.add(sessionId);
+        if (!settings.awaiting) continue;
+        if (!eligible(sessionId)) continue;
+        // A pending interaction supersedes the end reminder already armed for this
+        // session: the agent is blocked, not finished.
+        cancelPendingEnd(sessionId);
+        deliver('awaiting', sessionId, 1);
+      }
+      for (const sessionId of [...state.awaiting]) if (!now.has(sessionId)) state.awaiting.delete(sessionId);
+    }
+
+    /**
+     * Fold the current `uiSession.pendingInteractions` map into "waiting for you"
+     * reminders. Current DSH exposes the effective pending request through this
+     * source.
+     */
+    function onPendingInteractions() {
       const uiSession = services.uiSession;
       if (uiSession === undefined || uiSession === null) return;
-      const source = uiSession.sessionStatus;
+      const source = uiSession.pendingInteractions;
+      if (source === undefined || source === null || typeof source.getSnapshot !== 'function') return;
+      let snapshot;
+      try {
+        snapshot = source.getSnapshot();
+      } catch (_unavailable) {
+        return;
+      }
+      if (snapshot === undefined || snapshot === null || typeof snapshot.forEach !== 'function') return;
+      const now = new Set();
+      snapshot.forEach((interaction, sessionId) => {
+        if (interaction === undefined || interaction === null) return;
+        now.add(String(sessionId));
+      });
+      updateAwaiting(now);
+    }
+
+    /** Fold the older shipped Session UI status table into "waiting for you" reminders. */
+    function onStatusSnapshot(source) {
       if (source === undefined || source === null || typeof source.getSnapshot !== 'function') return;
       let snapshot;
       try {
@@ -882,17 +924,7 @@ window.__ModuleLoader__.load({
         if (status === null || status === undefined) return;
         if (status.pendingInteraction !== undefined && status.pendingInteraction !== null) now.add(String(sessionId));
       });
-      for (const sessionId of now) {
-        if (state.awaiting.has(sessionId)) continue;
-        state.awaiting.add(sessionId);
-        if (!settings.awaiting) continue;
-        if (!eligible(sessionId)) continue;
-        // A pending interaction supersedes the end reminder already armed for this
-        // session: the agent is blocked, not finished.
-        cancelPendingEnd(sessionId);
-        deliver('awaiting', sessionId, 1);
-      }
-      for (const sessionId of [...state.awaiting]) if (!now.has(sessionId)) state.awaiting.delete(sessionId);
+      updateAwaiting(now);
     }
     //#endregion
 
@@ -1465,14 +1497,30 @@ window.__ModuleLoader__.load({
         cancelAll();
       });
 
-      // The composed "waiting for you" fact, from the shipped Session UI status.
+      // The composed "waiting for you" fact. Current DSH exposes the effective
+      // pending request as `uiSession.pendingInteractions`; older builds only provide
+      // the full Session UI status table as `uiSession.sessionStatus`.
       ctx.inject(['uiSession'], (scope) => {
         services.uiSession = scope.uiSession;
         scope.effect(() => {
-          const source = services.uiSession === null || services.uiSession === undefined ? undefined : services.uiSession.sessionStatus;
+          const uiSession = services.uiSession;
+          if (uiSession === undefined || uiSession === null) return () => {};
+          const pending = uiSession.pendingInteractions;
+          if (pending !== undefined && pending !== null
+            && typeof pending.getSnapshot === 'function' && typeof pending.subscribe === 'function') {
+            const off = pending.subscribe(() => onPendingInteractions());
+            onPendingInteractions();
+            return off;
+          }
+          let source;
+          try {
+            source = uiSession.sessionStatus;
+          } catch (_unavailable) {
+            source = undefined;
+          }
           if (source === undefined || source === null || typeof source.subscribe !== 'function') return () => {};
-          const off = source.subscribe(() => onStatusSnapshot());
-          onStatusSnapshot();
+          const off = source.subscribe(() => onStatusSnapshot(source));
+          onStatusSnapshot(source);
           return off;
         }, 'session-notifier: pending interactions');
       });

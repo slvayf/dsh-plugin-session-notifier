@@ -149,7 +149,7 @@ function makeSessions(rows, viewed) {
  * Load a fresh module instance with the given preferences and drive it.
  * @param patch - preferences written to localStorage before the module reads them.
  */
-function mount(patch, rows = {}) {
+function mount(patch, rows = {}, legacySessionStatus = false) {
   resetClock();
   notifications.length = 0;
   chimes.length = 0;
@@ -178,18 +178,36 @@ function mount(patch, rows = {}) {
   const handlers = new Map();
   const uiStatus = new Map();
   const statusListeners = new Set();
+  const pendingInteractions = new Map();
+  const pendingListeners = new Set();
   const viewed = { id: undefined };
   const sessions = makeSessions(rows, viewed);
 
-  const uiSession = {
-    sessionStatus: {
-      getSnapshot: () => uiStatus,
-      subscribe: (listener) => {
-        statusListeners.add(listener);
-        return () => statusListeners.delete(listener);
+  let uiSession;
+  if (legacySessionStatus) {
+    uiSession = {
+      sessionStatus: {
+        getSnapshot: () => uiStatus,
+        subscribe: (listener) => {
+          statusListeners.add(listener);
+          return () => statusListeners.delete(listener);
+        },
       },
-    },
-  };
+    };
+  } else {
+    uiSession = {
+      pendingInteractions: {
+        getSnapshot: () => pendingInteractions,
+        subscribe: (listener) => {
+          pendingListeners.add(listener);
+          return () => pendingListeners.delete(listener);
+        },
+      },
+      get sessionStatus() {
+        throw new Error('cannot get property "uiSession.sessionStatus" without inject');
+      },
+    };
+  }
 
   const ctx = {
     locale: {
@@ -240,9 +258,20 @@ function mount(patch, rows = {}) {
     status: (sessionId, running) => handlers.get('api-session/status')(sessionId, running),
     error: (sessionId) => handlers.get('api-session/error')(sessionId),
     added: (summary) => handlers.get('api-session/added')(summary),
-    uiStatus,
-    publishStatus: () => {
-      for (const listener of [...statusListeners]) listener();
+    setAwaiting: (sessionId, interaction) => {
+      if (legacySessionStatus) {
+        const previous = uiStatus.get(sessionId) ?? {
+          running: true,
+          pendingInteraction: undefined,
+          completionUnread: false,
+        };
+        uiStatus.set(sessionId, { ...previous, pendingInteraction: interaction });
+        for (const listener of [...statusListeners]) listener();
+        return;
+      }
+      if (interaction === undefined) pendingInteractions.delete(sessionId);
+      else pendingInteractions.set(sessionId, interaction);
+      for (const listener of [...pendingListeners]) listener();
     },
   };
 }
@@ -323,15 +352,12 @@ function assert(condition, message) {
 {
   focused = false;
   const app = mount({ combineMs: 10000, repeat: false, awaiting: true });
-  app.uiStatus.set('s6', { running: true, pendingInteraction: { kind: 'approval' }, completionUnread: false });
-  app.publishStatus();
+  app.setAwaiting('s6', { kind: 'approval' });
   assert(notifications.length === 1, `expected an awaiting notification, got ${notifications.length}`);
-  app.publishStatus();
+  app.setAwaiting('s6', { kind: 'approval' });
   assert(notifications.length === 1, 'awaiting reminded twice for one interaction');
-  app.uiStatus.set('s6', { running: true, pendingInteraction: undefined, completionUnread: false });
-  app.publishStatus();
-  app.uiStatus.set('s6', { running: true, pendingInteraction: { kind: 'question' }, completionUnread: false });
-  app.publishStatus();
+  app.setAwaiting('s6', undefined);
+  app.setAwaiting('s6', { kind: 'question' });
   assert(notifications.length === 2, `expected a second awaiting reminder, got ${notifications.length}`);
   console.log('6. waiting for an answer: OK');
 }
@@ -493,4 +519,42 @@ function assert(condition, message) {
   console.log('18. failure survives the idle edge: OK');
 }
 
-console.log('\nall 18 scenarios passed');
+/* ---------- 19: legacy Session UI status fallback ----------------------- */
+{
+  focused = false;
+  const app = mount({ combineMs: 10000, repeat: false, awaiting: true }, {}, true);
+  app.setAwaiting('s19', { kind: 'approval' });
+  assert(notifications.length === 1, `expected a legacy awaiting notification, got ${notifications.length}`);
+  console.log('19. legacy session-status fallback: OK');
+}
+
+/* ---------- 20: an awaiting subagent stays quiet ------------------------ */
+{
+  focused = false;
+  const rows = { s20: { sessionId: 's20', origin: 'subagent', running: true, displayTitle: 'child' } };
+  const app = mount({ combineMs: 10000, repeat: false, awaiting: true }, rows);
+  app.setAwaiting('s20', { kind: 'question' });
+  assert(notifications.length === 0, 'an awaiting subagent reminded');
+  console.log('20. awaiting subagent ignored: OK');
+}
+
+/* ---------- 21: awaiting supersedes the queued end reminder ------------ */
+{
+  focused = false;
+  const app = mount({ combineMs: 10000, repeat: false, awaiting: true });
+  app.status('s21', true);
+  app.status('s21', false);
+  advance(1000);
+  assert(notifications.length === 0, 'the end reminder fired before its merge window');
+  app.setAwaiting('s21', { kind: 'approval' });
+  assert(notifications.length === 1, `expected the awaiting notification, got ${notifications.length}`);
+  assert(
+    notifications[0].title.includes('notify.awaiting.title'),
+    `expected awaiting copy, got ${notifications[0].title}`,
+  );
+  advance(10000);
+  assert(notifications.length === 1, 'the cancelled end reminder still fired');
+  console.log('21. awaiting supersedes the queued end reminder: OK');
+}
+
+console.log('\nall 21 scenarios passed');

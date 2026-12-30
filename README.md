@@ -76,7 +76,8 @@ plugin_manager({ action: "install_bundle", target: "/绝对路径/dsh-plugin-ses
 - 每条通知用唯一 `tag`。Chromium 遇到相同 tag 会静默替换而不弹窗。
 - 「测试提醒」会回报结果（已显示 / 系统未确认 / 系统拒绝 / 浏览器报错 / 未授权），
   用来区分是插件没发还是系统拦下了。记录里的「仅提示音」标记表示那一次通知没创建成功。
-- 「等我回答」依赖 `uiSession` 服务。缺少该服务时只有结束与错误提醒生效，不会报错。
+- 「等我回答」使用 `uiSession.pendingInteractions`，旧版 DSH 回退到 `uiSession.sessionStatus`；
+  两者都不可用时只有结束与错误提醒生效，不会报错。
 - 「正看着的会话立即提醒」依赖 `sessions.retainInfo` 的 `mainView` 计数。读不到时退化为
   使用合并窗口，不会误报。
 
@@ -84,7 +85,7 @@ plugin_manager({ action: "install_bundle", target: "/绝对路径/dsh-plugin-ses
 
 - `ctx.remote.$on('api-session/status')`，智能体运行状态（Host 转发）。
 - `ctx.remote.$on('api-session/added' | 'error' | 'removed')`，会话目录行、错误、移除。
-- `uiSession.sessionStatus`，组合后的「等待用户回答」事实，由审批与提问插件发布。
+- `uiSession.pendingInteractions`（旧版回退 `uiSession.sessionStatus`），组合后的「等待用户回答」事实，由审批与提问插件发布。
 - `sessions.list` 与 `sessions.retainInfo`，会话快照与「当前主视图是哪个会话」。
 - 槽位 `sidebar.panellist`（左侧栏入口）与 `main`（对应面板）。
 
